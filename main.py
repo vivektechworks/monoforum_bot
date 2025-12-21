@@ -259,7 +259,7 @@ async def add_trigger(update: Update, context: ContextTypes.DEFAULT_TYPE):
         (cid, trigger)
     )
     cur.execute(
-        "INSERT INTO triggers VALUES (?, ?,,?, ?, ?)",
+        "INSERT INTO triggers VALUES (?, ?,?, ?, ?)",
         (cid, trigger,"text", reply, 0)
     )
     db.commit()
