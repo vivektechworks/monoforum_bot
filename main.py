@@ -17,9 +17,16 @@ import os
 from telegram.error import Forbidden, BadRequest
 from telegram.helpers import escape_markdown
 
-TOKEN = os.getenv("TOKEN")
+# TOKEN = os.getenv("TOKEN")
+TOKEN=os.getenv("TOKEN")
+WEBHOOK_URL=os.getenv("WEBHOOK_URL")
+PORT = int(os.getenv("PORT", 10000))
 BOT_USERNAME = "monoforum_bot"
 WAITING_REPLY = 1
+if not TOKEN:
+    raise RuntimeError("TOKEN environment variable not set")
+if not WEBHOOK_URL:
+    raise RuntimeError("WEBHOOK_URL environment variable not set")
 
 # ===================== DATABASE =====================
 
@@ -298,7 +305,6 @@ async def list_triggers(update: Update, context: ContextTypes.DEFAULT_TYPE):
         for i, r in enumerate(replies, 1):
             text += f"   {i}. {r}\n"
         text += "\n"
-    print(text)
     safe_text = escape_markdown(text, version=2)
     await update.message.reply_text(
         safe_text,
@@ -448,7 +454,7 @@ async def resolve_parent_channel_id(bot, msg):
         try:
             full_chat = await bot.get_chat(msg.chat.id)
             if full_chat.parent_chat.id:
-                return str(full_chat.linked_monoforum_id)
+                return str(full_chat.parent_chat.id)
         except Exception:
             pass
 
@@ -727,7 +733,12 @@ def main():
     app.add_handler(CallbackQueryHandler(handle_use_channel, pattern="^use:"))
     app.add_handler(CallbackQueryHandler(handle_log_channel, pattern="^log:"))
     print("Bot running...")
-    app.run_polling()
+    app.run_webhook(
+        listen="0.0.0.0",
+        port=PORT,
+        webhook_url=WEBHOOK_URL,
+        allowed_updates=Update.ALL_TYPES,
+    )
 
 
 if __name__ == "__main__":
