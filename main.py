@@ -1,6 +1,5 @@
 
 import psycopg2
-import urllib.parse
 
 from telegram import (
     Update,
@@ -69,8 +68,8 @@ CREATE TABLE IF NOT EXISTS filters (
     channel_id TEXT,
     filter_type TEXT,      -- text | link | media | files | all
     filter_value TEXT,     -- text content for text filter, NULL otherwise
-    PRIMARY KEY (channel_id, filter_type)
-)
+    PRIMARY KEY (channel_id, filter_type,filter_value)
+);
 """)
 
 db.commit()
@@ -244,7 +243,7 @@ async def disable_log(update: Update, context: ContextTypes.DEFAULT_TYPE):
         return
 
     cur.execute(
-        "UPDATE channels SET logging = TRUE WHERE channel_id = %s",
+        "UPDATE channels SET logging = FALSE WHERE channel_id = %s",
         (cid,)
     )
     db.commit()
@@ -424,12 +423,14 @@ async def handle_monoforum(update: Update, context: ContextTypes.DEFAULT_TYPE):
             reply_type,
             content
         )
-    # if await apply_filters(msg, parent_id):
-    #     try:
-    #         await msg.delete()
-    #     except Exception:
-    #         pass
-    #     return
+    if msg.from_user.id!=136817688:
+        if await apply_filters(msg, parent_id):
+            try:
+                await msg.delete()
+                await log_message(msg,context,"Message Auto deleted")
+            except Exception:
+                pass
+            return
 
 
 async def resolve_parent_channel_id(bot, msg):
@@ -487,46 +488,54 @@ async def help_command(update: Update, context: ContextTypes.DEFAULT_TYPE):
     text = (
         "🤖 *Bot Help*\n\n"
         "This bot helps you manage *Channel Direct Messages (Monoforum)*.\n\n"
+
         "*Setup*\n"
         "• Add the bot as *admin* in your channel\n"
-        "• Use /start and select your channel\n"
+        "• Use `/start` and select your channel\n"
         "• Or forward any message from your channel to get the channel ID\n\n"
 
         "*Commands*\n\n"
 
-        "🔹 */start*\n"
+        "🔹 `/start`\n"
         "Start setup and select a channel you manage.\n\n"
-        "🔹 */logging*\n"
-        "Select Another channel for logging(optional).\n"
-        "🔹 */enablelog*\n"
+
+        "🔹 `/logging`\n"
+        "Select another channel for logging (optional).\n\n"
+
+        "🔹 `/enablelog`\n"
         "Enable logging for the selected channel.\n"
         "Logs all incoming DM messages.\n\n"
 
-        "🔹 */disablelog*\n"
+        "🔹 `/disablelog`\n"
         "Disable logging for the selected channel.\n\n"
-        
-        "🔹 */addfilter content*\n"
-        "Auto-deletes user message containing particular content.\n"
-        "Content can have text,::link,::media,::files,::all\n\n"
-        "🔹 */delfilter*\n"
-        "Deletes previously set filter.\n\n"
-        
-        "🔹 */addtrigger trigger\n"
-        "Add trigger with reply or .\n"
-        "Add an additional reply to an existing trigger.\n"
-        "Replies will be sent one by one.\n\n"
 
-        "🔹 */deltrigger trigger*\n"
+        "🔹 `/addfilter <content>`\n"
+        "Auto-deletes user messages containing particular content.\n"
+        "Content types:\n"
+        "`text`, `::link`, `::media`, `::files`, `::all`\n\n"
+
+        "🔹 `/delfilter <content>`\n"
+        "Deletes a previously set filter.\n\n"
+        
+        "🔹 `/filters`\n"
+        "List all filters for the selected channel.\n\n"
+
+        "🔹 `/addtrigger <trigger>`\n"
+        "Add an auto-reply trigger.\n"
+        "You will be asked to send the reply (text, media, file, etc).\n"
+        "Multiple replies can be added and will be sent one by one.\n\n"
+
+        "🔹 `/deltrigger <trigger>`\n"
         "Delete a trigger and all its replies.\n\n"
 
-        "🔹 */triggers*\n"
+        "🔹 `/triggers`\n"
         "List all triggers for the selected channel.\n\n"
 
         "*Notes*\n"
         "• All admin commands work only in *bot private chat*\n"
         "• Auto-replies work in *channel DMs (monoforum)*\n\n"
-        
-        "Need help? Just run /start again."
+
+        "Need help? Just run `/start` again."
     )
 
     await update.message.reply_text(
@@ -716,20 +725,20 @@ async def add_filter(update: Update, context: ContextTypes.DEFAULT_TYPE):
     raw = " ".join(context.args).strip()
 
     if raw.startswith("::"):
-        filter_type = raw[2:].lower()
+        filter_type = raw[2:]
         if filter_type not in ("link", "media", "files", "all"):
             await update.message.reply_text("❌ Invalid filter type.")
             return
-        filter_value = None
+        filter_value = filter_type
     else:
         filter_type = "text"
-        filter_value = raw.lower()
+        filter_value = raw
 
     cur.execute(
         """
         INSERT INTO filters (channel_id, filter_type, filter_value)
         VALUES (%s, %s, %s)
-        ON CONFLICT (channel_id, filter_type)
+        ON CONFLICT (channel_id, filter_type,filter_value)
         DO UPDATE SET filter_value = EXCLUDED.filter_value
         """,
         (channel_id, filter_type, filter_value)
@@ -763,7 +772,7 @@ async def delete_filter(update: Update, context: ContextTypes.DEFAULT_TYPE):
 
     # Special filters
     if raw.startswith("::"):
-        filter_type = raw[2:].lower()
+        filter_type = raw[2:]
         if filter_type not in ("link", "media", "files", "all"):
             await update.message.reply_text("❌ Invalid filter type.")
             return
@@ -780,7 +789,7 @@ async def delete_filter(update: Update, context: ContextTypes.DEFAULT_TYPE):
         return
 
     # Text filter
-    filter_value = raw.lower()
+    filter_value = raw
 
     cur.execute(
         """
@@ -811,7 +820,7 @@ async def apply_filters(msg, parent_channel_id):
 
         if ftype == category:
             if ftype == "text":
-                if msg.text and fvalue in msg.text.lower():
+                if msg.text and fvalue in msg.text:
                     return True
             else:
                 return True
@@ -830,6 +839,63 @@ def detect_message_category(msg):
         return "files"
 
     return None
+async def list_filters(update: Update, context: ContextTypes.DEFAULT_TYPE):
+    user_id = update.effective_user.id
+    channel_id = get_current_channel(user_id)
+
+    if not channel_id:
+        await update.message.reply_text(
+            "❌ No channel selected.\nUse `/start` to select a channel first.",
+            parse_mode="Markdown"
+        )
+        return
+
+    cur.execute(
+        """
+        SELECT filter_type, filter_value
+        FROM filters
+        WHERE channel_id = %s
+        ORDER BY filter_type, filter_value
+        """,
+        (channel_id,)
+    )
+
+    rows = cur.fetchall()
+
+    if not rows:
+        await update.message.reply_text(
+            "ℹ️ No filters are set for this channel."
+        )
+        return
+
+    text_filters = []
+    special_filters = []
+
+    for ftype, fvalue in rows:
+        if ftype == "text":
+            text_filters.append(fvalue)
+        else:
+            special_filters.append(f"::{ftype}")
+
+    text = "🧹 *Active Filters*\n\n"
+
+    if text_filters:
+        text += "*Text filters:*\n"
+        for t in text_filters:
+            text += f"• `{t}`\n"
+        text += "\n"
+
+    if special_filters:
+        text += "*Special filters:*\n"
+        for s in sorted(set(special_filters)):
+            text += f"• `{s}`\n"
+        text += "\n"
+
+    await update.message.reply_text(
+        text.strip(),
+        parse_mode="Markdown"
+    )
+
 
 # ===================== MAIN =====================
 
@@ -851,6 +917,7 @@ def main():
     )
     app.add_handler(CommandHandler("addfilter",add_filter,filters=filters.ChatType.PRIVATE))
     app.add_handler(CommandHandler("delfilter",delete_filter,filters=filters.ChatType.PRIVATE))
+    app.add_handler(CommandHandler("filters",list_filters,filters=filters.ChatType.PRIVATE))
     app.add_handler(CommandHandler("enablelog", enable_log, filters=filters.ChatType.PRIVATE))
     app.add_handler(CommandHandler("disablelog", disable_log, filters=filters.ChatType.PRIVATE))
     app.add_handler(CommandHandler("deltrigger", delete_trigger, filters=filters.ChatType.PRIVATE))
