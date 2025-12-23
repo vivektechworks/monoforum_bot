@@ -1,4 +1,7 @@
-import sqlite3
+
+import psycopg2
+import urllib.parse
+
 from telegram import (
     Update,
     InlineKeyboardButton,
@@ -16,13 +19,14 @@ from telegram.ext import (
 import os
 from telegram.error import Forbidden, BadRequest
 from telegram.helpers import escape_markdown
-
-# TOKEN = os.getenv("TOKEN")
+DATABASE_URL = os.getenv("DATABASE_URL")
 TOKEN=os.getenv("TOKEN")
 WEBHOOK_URL=os.getenv("WEBHOOK_URL")
 PORT = int(os.getenv("PORT", 10000))
 BOT_USERNAME = "monoforum_bot"
 WAITING_REPLY = 1
+if not DATABASE_URL:
+    raise RuntimeError("DATABASE_URL not set")
 if not TOKEN:
     raise RuntimeError("TOKEN environment variable not set")
 if not WEBHOOK_URL:
@@ -30,10 +34,11 @@ if not WEBHOOK_URL:
 
 # ===================== DATABASE =====================
 
-db = sqlite3.connect("bot.db", check_same_thread=False)
+db = psycopg2.connect(DATABASE_URL)
+db.autocommit = True
 cur = db.cursor()
 
-cur.executescript("""
+cur.execute("""
 CREATE TABLE IF NOT EXISTS users (
     user_id INTEGER PRIMARY KEY,
     current_channel TEXT,
@@ -42,13 +47,13 @@ CREATE TABLE IF NOT EXISTS users (
 
 CREATE TABLE IF NOT EXISTS channels (
     channel_id TEXT PRIMARY KEY,
-    logging INTEGER DEFAULT 0,
+    logging BOOLEAN DEFAULT FALSE,
     log_channel_id TEXT
 );
 
 CREATE TABLE IF NOT EXISTS channel_admins (
     channel_id TEXT,
-    user_id INTEGER,
+    user_id BIGINT,
     PRIMARY KEY (channel_id, user_id)
 );
 
@@ -60,6 +65,12 @@ CREATE TABLE IF NOT EXISTS triggers (
     position INTEGER,
     PRIMARY KEY (channel_id, trigger, position)
 );
+CREATE TABLE IF NOT EXISTS filters (
+    channel_id TEXT,
+    filter_type TEXT,      -- text | link | media | files | all
+    filter_value TEXT,     -- text content for text filter, NULL otherwise
+    PRIMARY KEY (channel_id, filter_type)
+)
 """)
 
 db.commit()
@@ -69,7 +80,7 @@ db.commit()
 
 def ensure_user(user_id: int):
     cur.execute(
-        "INSERT OR IGNORE INTO users (user_id) VALUES (?)",
+        "INSERT INTO users (user_id) VALUES (%s) ON CONFLICT (user_id) DO NOTHING",
         (user_id,)
     )
     db.commit()
@@ -77,7 +88,7 @@ def ensure_user(user_id: int):
 
 def get_current_channel(user_id: int):
     cur.execute(
-        "SELECT current_channel FROM users WHERE user_id = ?",
+        "SELECT current_channel FROM users WHERE user_id = %s",
         (user_id,)
     )
     row = cur.fetchone()
@@ -86,7 +97,7 @@ def get_current_channel(user_id: int):
 
 def get_current_log(user_id: int):
     cur.execute(
-        "SELECT current_log FROM users WHERE user_id = ?",
+        "SELECT current_log FROM users WHERE user_id = %s",
         (user_id,)
     )
     row = cur.fetchone()
@@ -95,7 +106,7 @@ def get_current_log(user_id: int):
 
 def get_logging_config(channel_id: str):
     cur.execute(
-        "SELECT logging, log_channel_id FROM channels WHERE channel_id = ?",
+        "SELECT logging, log_channel_id FROM channels WHERE channel_id = %s",
         (channel_id,)
     )
     row = cur.fetchone()
@@ -107,7 +118,7 @@ def get_logging_config(channel_id: str):
 
 def get_admin_channels(user_id: int):
     cur.execute(
-        "SELECT channel_id FROM channel_admins WHERE user_id = ?",
+        "SELECT channel_id FROM channel_admins WHERE user_id = %s",
         (user_id,)
     )
     return [row[0] for row in cur.fetchall()]
@@ -115,7 +126,7 @@ def get_admin_channels(user_id: int):
 
 def ensure_channel(channel_id: str):
     cur.execute(
-        "INSERT OR IGNORE INTO channels (channel_id) VALUES (?)",
+        "INSERT INTO channels (channel_id) VALUES (%s) ON CONFLICT (channel_id) DO NOTHING",
         (channel_id,)
     )
     db.commit()
@@ -218,8 +229,8 @@ async def enable_log(update: Update, context: ContextTypes.DEFAULT_TYPE):
         await update.message.reply_text("❌ Select a channel first using /logging")
         return
     cur.execute(
-        "REPLACE INTO channels VALUES(?,?,?)",
-        (cid, 1, lid)
+        "INSERT INTO channels VALUES(%s,%s,%s) ON CONFLICT (channel_id) DO UPDATE SET logging=EXCLUDED.logging,log_channel_id=EXCLUDED.log_channel_id ",
+        (cid, True, lid)
     )
     db.commit()
 
@@ -233,38 +244,12 @@ async def disable_log(update: Update, context: ContextTypes.DEFAULT_TYPE):
         return
 
     cur.execute(
-        "UPDATE channels SET logging = 0 WHERE channel_id = ?",
+        "UPDATE channels SET logging = TRUE WHERE channel_id = %s",
         (cid,)
     )
     db.commit()
 
     await update.message.reply_text("❌ Logging disabled.")
-
-
-async def add_trigger(update: Update, context: ContextTypes.DEFAULT_TYPE):
-    cid = get_current_channel(update.effective_user.id)
-    if not cid:
-        await update.message.reply_text("❌ Select a channel first.")
-        return
-
-    text = update.message.text.replace("/addtrigger", "", 1).strip()
-    if "::" not in text:
-        await update.message.reply_text("Usage: /addtrigger trigger :: reply")
-        return
-
-    trigger, reply = map(str.strip, text.split("::", 1))
-
-    cur.execute(
-        "DELETE FROM triggers WHERE channel_id=? AND trigger=?",
-        (cid, trigger)
-    )
-    cur.execute(
-        "INSERT INTO triggers VALUES (?, ?,?, ?, ?)",
-        (cid, trigger,"text", reply, 0)
-    )
-    db.commit()
-
-    await update.message.reply_text("✅ Trigger added.")
 
 async def list_triggers(update: Update, context: ContextTypes.DEFAULT_TYPE):
     user_id = update.effective_user.id
@@ -281,7 +266,7 @@ async def list_triggers(update: Update, context: ContextTypes.DEFAULT_TYPE):
         """
         SELECT trigger, reply, position
         FROM triggers
-        WHERE channel_id = ?
+        WHERE channel_id = %s
         ORDER BY trigger, position
         """,
         (channel_id,)
@@ -321,7 +306,7 @@ async def delete_trigger(update: Update, context: ContextTypes.DEFAULT_TYPE):
     trigger = context.args[0]
 
     cur.execute(
-        "DELETE FROM triggers WHERE channel_id=? AND trigger=?",
+        "DELETE FROM triggers WHERE channel_id=%s AND trigger=%s",
         (cid, trigger)
     )
     db.commit()
@@ -392,7 +377,7 @@ async def handle_forward(update: Update, context: ContextTypes.DEFAULT_TYPE):
         return
 
     cur.execute(
-        "INSERT OR IGNORE INTO channel_admins (channel_id, user_id) VALUES (?, ?)",
+        "INSERT INTO channel_admins (channel_id, user_id) VALUES (%s, %s) ON CONFLICT (channel_id, user_id) DO NOTHING",
         (str(channel_id), update.effective_user.id)
     )
     db.commit()
@@ -423,7 +408,7 @@ async def handle_monoforum(update: Update, context: ContextTypes.DEFAULT_TYPE):
         """
         SELECT reply_type, reply
         FROM triggers
-        WHERE channel_id=? AND trigger=?
+        WHERE channel_id=%s AND trigger=%s
         ORDER BY position
         """,
         (parent_id, trigger)
@@ -439,6 +424,13 @@ async def handle_monoforum(update: Update, context: ContextTypes.DEFAULT_TYPE):
             reply_type,
             content
         )
+    # if await apply_filters(msg, parent_id):
+    #     try:
+    #         await msg.delete()
+    #     except Exception:
+    #         pass
+    #     return
+
 
 async def resolve_parent_channel_id(bot, msg):
     # 1. Channel speaks
@@ -475,7 +467,7 @@ async def handle_use_channel(update: Update, context: ContextTypes.DEFAULT_TYPE)
     ensure_user(query.from_user.id)
 
     cur.execute(
-        "UPDATE users SET current_channel=? WHERE user_id=?",
+        "UPDATE users SET current_channel=%s WHERE user_id=%s",
         (channel_id, query.from_user.id)
     )
     db.commit()
@@ -512,13 +504,15 @@ async def help_command(update: Update, context: ContextTypes.DEFAULT_TYPE):
 
         "🔹 */disablelog*\n"
         "Disable logging for the selected channel.\n\n"
-
-        "🔹 */addtrigger trigger :: reply*\n"
-        "Create or replace an auto-reply trigger.\n"
-        "Example:\n"
-        "`/addtrigger price :: Price is 1200`\n\n"
-
-        "🔹 */appendtrigger trigger :: reply*\n"
+        
+        "🔹 */addfilter content*\n"
+        "Auto-deletes user message containing particular content.\n"
+        "Content can have text,::link,::media,::files,::all\n\n"
+        "🔹 */delfilter*\n"
+        "Deletes previously set filter.\n\n"
+        
+        "🔹 */addtrigger trigger\n"
+        "Add trigger with reply or .\n"
         "Add an additional reply to an existing trigger.\n"
         "Replies will be sent one by one.\n\n"
 
@@ -530,9 +524,8 @@ async def help_command(update: Update, context: ContextTypes.DEFAULT_TYPE):
 
         "*Notes*\n"
         "• All admin commands work only in *bot private chat*\n"
-        "• Auto-replies work in *channel DMs (monoforum)*\n"
-        "• Users should reply to a channel message for best context\n\n"
-
+        "• Auto-replies work in *channel DMs (monoforum)*\n\n"
+        
         "Need help? Just run /start again."
     )
 
@@ -550,7 +543,7 @@ async def handle_log_channel(update: Update, context: ContextTypes.DEFAULT_TYPE)
     ensure_user(query.from_user.id)
 
     cur.execute(
-        "UPDATE users SET current_log=? WHERE user_id=?",
+        "UPDATE users SET current_log=%s WHERE user_id=%s",
         (channel_id, query.from_user.id)
     )
     db.commit()
@@ -606,7 +599,7 @@ async def addtrigger_capture(update: Update, context: ContextTypes.DEFAULT_TYPE)
         return WAITING_REPLY
 
     cur.execute(
-        "SELECT COALESCE(MAX(position), -1) + 1 FROM triggers WHERE channel_id=? AND trigger=?",
+        "SELECT COALESCE(MAX(position), -1) + 1 FROM triggers WHERE channel_id=%s AND trigger=%s",
         (channel_id, trigger)
     )
     pos = cur.fetchone()[0]
@@ -615,7 +608,7 @@ async def addtrigger_capture(update: Update, context: ContextTypes.DEFAULT_TYPE)
     cur.execute(
         """
         INSERT INTO triggers (channel_id, trigger, reply_type, reply, position)
-        VALUES (?, ?, ?, ?, ?)
+        VALUES (%s, %s, %s, %s, %s)
         """,
         (channel_id, trigger, reply_type, content,pos)
     )
@@ -637,7 +630,7 @@ async def addtrigger_start(update: Update, context: ContextTypes.DEFAULT_TYPE):
         return
     if not context.args:
         await update.message.reply_text(
-            "Usage:\n/appendtrigger <trigger>\n\nExample:\n/appendtrigger hello"
+            "Usage:\n/addtrigger <trigger>\n\nExample:\n/addtrigger hello"
         )
         return ConversationHandler.END
 
@@ -701,6 +694,142 @@ async def send_trigger_reply(bot,msg_id, chat_id, topic_id, reply_type, content)
             direct_messages_topic_id=topic_id,
             reply_to_message_id=msg_id
         )
+async def add_filter(update: Update, context: ContextTypes.DEFAULT_TYPE):
+    user_id = update.effective_user.id
+    channel_id = get_current_channel(user_id)
+
+    if not channel_id:
+        await update.message.reply_text("❌ Select a channel first using /start")
+        return
+
+    if not context.args:
+        await update.message.reply_text(
+            "Usage:\n"
+            "/addfilter <text>\n"
+            "/addfilter ::link\n"
+            "/addfilter ::media\n"
+            "/addfilter ::files\n"
+            "/addfilter ::all"
+        )
+        return
+
+    raw = " ".join(context.args).strip()
+
+    if raw.startswith("::"):
+        filter_type = raw[2:].lower()
+        if filter_type not in ("link", "media", "files", "all"):
+            await update.message.reply_text("❌ Invalid filter type.")
+            return
+        filter_value = None
+    else:
+        filter_type = "text"
+        filter_value = raw.lower()
+
+    cur.execute(
+        """
+        INSERT INTO filters (channel_id, filter_type, filter_value)
+        VALUES (%s, %s, %s)
+        ON CONFLICT (channel_id, filter_type)
+        DO UPDATE SET filter_value = EXCLUDED.filter_value
+        """,
+        (channel_id, filter_type, filter_value)
+    )
+
+    await update.message.reply_text(
+        f"✅ Filter added:\n`{filter_type}`",
+        parse_mode="Markdown"
+    )
+
+async def delete_filter(update: Update, context: ContextTypes.DEFAULT_TYPE):
+    user_id = update.effective_user.id
+    channel_id = get_current_channel(user_id)
+
+    if not channel_id:
+        await update.message.reply_text("❌ Select a channel first using /start")
+        return
+
+    if not context.args:
+        await update.message.reply_text(
+            "Usage:\n"
+            "/delfilter <text>\n"
+            "/delfilter ::link\n"
+            "/delfilter ::media\n"
+            "/delfilter ::files\n"
+            "/delfilter ::all"
+        )
+        return
+
+    raw = " ".join(context.args).strip()
+
+    # Special filters
+    if raw.startswith("::"):
+        filter_type = raw[2:].lower()
+        if filter_type not in ("link", "media", "files", "all"):
+            await update.message.reply_text("❌ Invalid filter type.")
+            return
+
+        cur.execute(
+            "DELETE FROM filters WHERE channel_id=%s AND filter_type=%s",
+            (channel_id, filter_type)
+        )
+
+        await update.message.reply_text(
+            f"🗑️ `{filter_type}` filter deleted.",
+            parse_mode="Markdown"
+        )
+        return
+
+    # Text filter
+    filter_value = raw.lower()
+
+    cur.execute(
+        """
+        DELETE FROM filters
+        WHERE channel_id=%s
+          AND filter_type='text'
+          AND filter_value=%s
+        """,
+        (channel_id, filter_value)
+    )
+
+    await update.message.reply_text(
+        f"🗑️ Text filter `{filter_value}` deleted.",
+        parse_mode="Markdown"
+    )
+
+async def apply_filters(msg, parent_channel_id):
+    category = detect_message_category(msg)
+
+    cur.execute(
+        "SELECT filter_type, filter_value FROM filters WHERE channel_id=%s",
+        (parent_channel_id,)
+    )
+
+    for ftype, fvalue in cur.fetchall():
+        if ftype == "all":
+            return True
+
+        if ftype == category:
+            if ftype == "text":
+                if msg.text and fvalue in msg.text.lower():
+                    return True
+            else:
+                return True
+
+    return False
+def detect_message_category(msg):
+    if msg.text:
+        if "http://" in msg.text or "https://" in msg.text:
+            return "link"
+        return "text"
+
+    if msg.photo or msg.video or msg.animation:
+        return "media"
+
+    if msg.document or msg.audio:
+        return "files"
+
+    return None
 
 # ===================== MAIN =====================
 
@@ -711,7 +840,7 @@ def main():
     app.add_handler(CommandHandler("help", help_command,filters=filters.ChatType.PRIVATE))
     app.add_handler(
         ConversationHandler(
-            entry_points=[CommandHandler("appendtrigger", addtrigger_start,filters=filters.ChatType.PRIVATE)],
+            entry_points=[CommandHandler("addtrigger", addtrigger_start,filters=filters.ChatType.PRIVATE)],
             states={
                 WAITING_REPLY: [
                     MessageHandler(filters.ALL & ~filters.COMMAND & filters.ChatType.PRIVATE, addtrigger_capture)
@@ -720,9 +849,10 @@ def main():
             fallbacks=[],
         )
     )
+    app.add_handler(CommandHandler("addfilter",add_filter,filters=filters.ChatType.PRIVATE))
+    app.add_handler(CommandHandler("delfilter",delete_filter,filters=filters.ChatType.PRIVATE))
     app.add_handler(CommandHandler("enablelog", enable_log, filters=filters.ChatType.PRIVATE))
     app.add_handler(CommandHandler("disablelog", disable_log, filters=filters.ChatType.PRIVATE))
-    app.add_handler(CommandHandler("addtrigger", add_trigger, filters=filters.ChatType.PRIVATE))
     app.add_handler(CommandHandler("deltrigger", delete_trigger, filters=filters.ChatType.PRIVATE))
     app.add_handler(CommandHandler("triggers", list_triggers, filters=filters.ChatType.PRIVATE))
     app.add_handler(CommandHandler("logging", logging, filters=filters.ChatType.PRIVATE))
