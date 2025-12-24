@@ -1,4 +1,3 @@
-
 import psycopg2
 
 from telegram import (
@@ -18,9 +17,10 @@ from telegram.ext import (
 import os
 from telegram.error import Forbidden, BadRequest
 from telegram.helpers import escape_markdown
+
 DATABASE_URL = os.getenv("DATABASE_URL")
-TOKEN=os.getenv("TOKEN")
-WEBHOOK_URL=os.getenv("WEBHOOK_URL")
+TOKEN = os.getenv("TOKEN")
+WEBHOOK_URL = os.getenv("WEBHOOK_URL")
 PORT = int(os.getenv("PORT", 10000))
 BOT_USERNAME = "monoforum_bot"
 WAITING_REPLY = 1
@@ -39,7 +39,7 @@ cur = db.cursor()
 
 cur.execute("""
 CREATE TABLE IF NOT EXISTS users (
-    user_id INTEGER PRIMARY KEY,
+    user_id BIGINT PRIMARY KEY,
     current_channel TEXT,
     current_log TEXT
 );
@@ -61,7 +61,7 @@ CREATE TABLE IF NOT EXISTS triggers (
     trigger TEXT,
     reply_type TEXT,
     reply TEXT,
-    position INTEGER,
+    position BIGINT,
     PRIMARY KEY (channel_id, trigger, position)
 );
 CREATE TABLE IF NOT EXISTS filters (
@@ -181,7 +181,7 @@ async def log_message(msg, context, type):
 
 async def start(update: Update, context: ContextTypes.DEFAULT_TYPE):
     user_id = update.effective_user.id
-
+    print(user_id)
     ensure_user(user_id)
     text = (
         "👋 *Welcome!*\n\n"
@@ -249,6 +249,7 @@ async def disable_log(update: Update, context: ContextTypes.DEFAULT_TYPE):
     db.commit()
 
     await update.message.reply_text("❌ Logging disabled.")
+
 
 async def list_triggers(update: Update, context: ContextTypes.DEFAULT_TYPE):
     user_id = update.effective_user.id
@@ -423,11 +424,11 @@ async def handle_monoforum(update: Update, context: ContextTypes.DEFAULT_TYPE):
             reply_type,
             content
         )
-    if msg.from_user.id!=136817688:
+    if msg.from_user.id != 136817688:
         if await apply_filters(msg, parent_id):
             try:
                 await msg.delete()
-                await log_message(msg,context,"Message Auto deleted")
+                await log_message(msg, context, "Message Auto deleted")
             except Exception:
                 pass
             return
@@ -477,6 +478,8 @@ async def handle_use_channel(update: Update, context: ContextTypes.DEFAULT_TYPE)
         f"✅ Channel selected:\n\n```\n{channel_id}\n```",
         parse_mode="Markdown"
     )
+
+
 async def help_command(update: Update, context: ContextTypes.DEFAULT_TYPE):
     # Restrict help to private chat (recommended)
     if update.message.chat.type != "private":
@@ -516,7 +519,7 @@ async def help_command(update: Update, context: ContextTypes.DEFAULT_TYPE):
 
         "🔹 `/delfilter <content>`\n"
         "Deletes a previously set filter.\n\n"
-        
+
         "🔹 `/filters`\n"
         "List all filters for the selected channel.\n\n"
 
@@ -560,6 +563,8 @@ async def handle_log_channel(update: Update, context: ContextTypes.DEFAULT_TYPE)
         f"✅ Channel selected:\n\n```\n{channel_id}\n```",
         parse_mode="Markdown"
     )
+
+
 async def addtrigger_capture(update: Update, context: ContextTypes.DEFAULT_TYPE):
     trigger = context.user_data.get("trigger")
     if not trigger:
@@ -619,7 +624,7 @@ async def addtrigger_capture(update: Update, context: ContextTypes.DEFAULT_TYPE)
         INSERT INTO triggers (channel_id, trigger, reply_type, reply, position)
         VALUES (%s, %s, %s, %s, %s)
         """,
-        (channel_id, trigger, reply_type, content,pos)
+        (channel_id, trigger, reply_type, content, pos)
     )
     db.commit()
 
@@ -631,6 +636,7 @@ async def addtrigger_capture(update: Update, context: ContextTypes.DEFAULT_TYPE)
     )
 
     return ConversationHandler.END
+
 
 async def addtrigger_start(update: Update, context: ContextTypes.DEFAULT_TYPE):
     cid = get_current_channel(update.effective_user.id)
@@ -654,7 +660,8 @@ async def addtrigger_start(update: Update, context: ContextTypes.DEFAULT_TYPE):
 
     return WAITING_REPLY
 
-async def send_trigger_reply(bot,msg_id, chat_id, topic_id, reply_type, content):
+
+async def send_trigger_reply(bot, msg_id, chat_id, topic_id, reply_type, content):
     if reply_type == "text":
         await bot.send_message(
             chat_id=chat_id,
@@ -703,6 +710,8 @@ async def send_trigger_reply(bot,msg_id, chat_id, topic_id, reply_type, content)
             direct_messages_topic_id=topic_id,
             reply_to_message_id=msg_id
         )
+
+
 async def add_filter(update: Update, context: ContextTypes.DEFAULT_TYPE):
     user_id = update.effective_user.id
     channel_id = get_current_channel(user_id)
@@ -748,6 +757,7 @@ async def add_filter(update: Update, context: ContextTypes.DEFAULT_TYPE):
         f"✅ Filter added:\n`{filter_type}`",
         parse_mode="Markdown"
     )
+
 
 async def delete_filter(update: Update, context: ContextTypes.DEFAULT_TYPE):
     user_id = update.effective_user.id
@@ -806,6 +816,7 @@ async def delete_filter(update: Update, context: ContextTypes.DEFAULT_TYPE):
         parse_mode="Markdown"
     )
 
+
 async def apply_filters(msg, parent_channel_id):
     category = detect_message_category(msg)
 
@@ -826,6 +837,8 @@ async def apply_filters(msg, parent_channel_id):
                 return True
 
     return False
+
+
 def detect_message_category(msg):
     if msg.text:
         if "http://" in msg.text or "https://" in msg.text:
@@ -839,6 +852,8 @@ def detect_message_category(msg):
         return "files"
 
     return None
+
+
 async def list_filters(update: Update, context: ContextTypes.DEFAULT_TYPE):
     user_id = update.effective_user.id
     channel_id = get_current_channel(user_id)
@@ -902,11 +917,11 @@ async def list_filters(update: Update, context: ContextTypes.DEFAULT_TYPE):
 def main():
     app = ApplicationBuilder().token(TOKEN).build()
 
-    app.add_handler(CommandHandler("start", start,filters=filters.ChatType.PRIVATE))
-    app.add_handler(CommandHandler("help", help_command,filters=filters.ChatType.PRIVATE))
+    app.add_handler(CommandHandler("start", start, filters=filters.ChatType.PRIVATE))
+    app.add_handler(CommandHandler("help", help_command, filters=filters.ChatType.PRIVATE))
     app.add_handler(
         ConversationHandler(
-            entry_points=[CommandHandler("addtrigger", addtrigger_start,filters=filters.ChatType.PRIVATE)],
+            entry_points=[CommandHandler("addtrigger", addtrigger_start, filters=filters.ChatType.PRIVATE)],
             states={
                 WAITING_REPLY: [
                     MessageHandler(filters.ALL & ~filters.COMMAND & filters.ChatType.PRIVATE, addtrigger_capture)
@@ -915,9 +930,9 @@ def main():
             fallbacks=[],
         )
     )
-    app.add_handler(CommandHandler("addfilter",add_filter,filters=filters.ChatType.PRIVATE))
-    app.add_handler(CommandHandler("delfilter",delete_filter,filters=filters.ChatType.PRIVATE))
-    app.add_handler(CommandHandler("filters",list_filters,filters=filters.ChatType.PRIVATE))
+    app.add_handler(CommandHandler("addfilter", add_filter, filters=filters.ChatType.PRIVATE))
+    app.add_handler(CommandHandler("delfilter", delete_filter, filters=filters.ChatType.PRIVATE))
+    app.add_handler(CommandHandler("filters", list_filters, filters=filters.ChatType.PRIVATE))
     app.add_handler(CommandHandler("enablelog", enable_log, filters=filters.ChatType.PRIVATE))
     app.add_handler(CommandHandler("disablelog", disable_log, filters=filters.ChatType.PRIVATE))
     app.add_handler(CommandHandler("deltrigger", delete_trigger, filters=filters.ChatType.PRIVATE))
