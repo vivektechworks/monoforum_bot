@@ -189,6 +189,7 @@ async def start(update: Update, context: ContextTypes.DEFAULT_TYPE):
         "➕ If your channel is *not listed*:\n"
         "• Add this bot as *Admin* in your channel\n"
         "• Then *forward any message* from that channel here\n"
+        "• Again use /start command to select channel\n"
     )
 
     keyboard = [[
@@ -220,12 +221,15 @@ async def start(update: Update, context: ContextTypes.DEFAULT_TYPE):
 async def enable_log(update: Update, context: ContextTypes.DEFAULT_TYPE):
     uid = update.message.chat.id
     cid = get_current_channel(uid)
-    lid = get_current_log(uid)
+    enabled,lid = get_logging_config(cid)
     if not cid:
         await update.message.reply_text("❌ Select a channel first using /start")
         return
     if not lid:
         await update.message.reply_text("❌ Select a channel first using /logging")
+        return
+    if enabled:
+        await update.message.reply_text("❌ Logging is already enabled")
         return
     cur.execute(
         "INSERT INTO channels VALUES(%s,%s,%s) ON CONFLICT (channel_id) DO UPDATE SET logging=EXCLUDED.logging,log_channel_id=EXCLUDED.log_channel_id ",
@@ -237,11 +241,15 @@ async def enable_log(update: Update, context: ContextTypes.DEFAULT_TYPE):
 
 
 async def disable_log(update: Update, context: ContextTypes.DEFAULT_TYPE):
-    cid = get_current_channel(update.effective_user.id)
+    uid = update.message.chat.id
+    cid = get_current_channel(uid)
+    enabled,_ = get_logging_config(cid)
     if not cid:
         await update.message.reply_text("❌ Select a channel first using /start")
         return
-
+    if not enabled:
+        await update.message.reply_text("❌ Logging is already disabled")
+        return
     cur.execute(
         "UPDATE channels SET logging = FALSE WHERE channel_id = %s",
         (cid,)
@@ -323,6 +331,7 @@ async def logging(update: Update, context: ContextTypes.DEFAULT_TYPE):
         "➕ If your channel is *not listed*:\n"
         "• Add this bot as *Admin* in your channel\n"
         "• Then *forward any message* from that channel here\n"
+        "• Again use /logging command to select channel\n"
     )
 
     keyboard = [[
@@ -533,6 +542,8 @@ async def help_command(update: Update, context: ContextTypes.DEFAULT_TYPE):
 
         "🔹 `/triggers`\n"
         "List all triggers for the selected channel.\n\n"
+        "🔹 `/delete`\n"
+        "Deletes a message admin replied to in Channel DMs .\n\n"
 
         "*Notes*\n"
         "• All admin commands work only in *bot private chat*\n"
@@ -910,6 +921,21 @@ async def list_filters(update: Update, context: ContextTypes.DEFAULT_TYPE):
         text.strip(),
         parse_mode="Markdown"
     )
+async def delete_message(update: Update, context: ContextTypes.DEFAULT_TYPE):
+    msg = update.message
+    if not msg or not msg.text:
+        print("msg not defined")
+        return
+    chat = msg.chat
+    if not chat.is_direct_messages:
+        return
+    if msg.from_user.id != 136817688:
+        await update.message.reply_text("You don't have permission")
+        return
+    await context.bot.delete_message(
+        chat_id=msg.chat.id,
+        message_id=msg.reply_to_message.message_id
+    )
 
 
 # ===================== MAIN =====================
@@ -938,7 +964,7 @@ def main():
     app.add_handler(CommandHandler("deltrigger", delete_trigger, filters=filters.ChatType.PRIVATE))
     app.add_handler(CommandHandler("triggers", list_triggers, filters=filters.ChatType.PRIVATE))
     app.add_handler(CommandHandler("logging", logging, filters=filters.ChatType.PRIVATE))
-
+    app.add_handler(CommandHandler(["delete","del"], delete_message, filters=filters.ChatType.SUPERGROUP))
     app.add_handler(MessageHandler(filters.FORWARDED & filters.ChatType.PRIVATE, handle_forward))
     app.add_handler(MessageHandler(filters.TEXT & ~filters.UpdateType.EDITED_MESSAGE, handle_monoforum))
     app.add_handler(MessageHandler(filters.UpdateType.EDITED_MESSAGE, handle_edited_message))
